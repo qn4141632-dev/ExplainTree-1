@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="vi" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ExplainTree – cây quyết định có giải thích</title>
+<meta name="claude:search" content="ExplainTree là công cụ cây quyết định ID3 và C4.5 có giải thích. Người dùng tải CSV, huấn luyện, xem và cắt tỉa cây, dự đoán theo quy tắc NẾU THÌ, tìm phản thực tế và đánh giá mô hình.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--ink:#12343b;--mute:#5b7a80;--teal:#0d9488;--bg:#f2f7f7;--card:#fff;--line:#e0ecec;--no:#be123c}
+*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh;font:15px/1.6 "Be Vietnam Pro","Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+nav{width:240px;flex:none;background:linear-gradient(180deg,#0b4f55,#062f36);padding:22px 14px}nav h1{color:#fff;font-size:21px;margin:0 8px 22px}
+nav button{display:block;width:100%;text-align:left;background:none;color:#c5e4e1;margin:4px 0;box-shadow:none}nav button:hover{background:#ffffff18}nav button.on{background:var(--teal);color:#fff}
+main{flex:1;padding:28px;min-width:0}h2{margin:0 0 18px;font-size:26px}h3{margin:0 0 12px;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:18px;overflow:auto;box-shadow:0 6px 20px #0b4f550d}
+.row{display:flex;gap:16px;flex-wrap:wrap;align-items:end}.row .card{margin:0}.row{margin-bottom:18px}.stat{flex:1;min-width:170px;color:var(--mute);border-top:4px solid var(--teal)}.stat b{display:block;font-size:28px;color:var(--ink)}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:9px 18px;background:var(--teal);color:#fff;cursor:pointer;transition:.15s}button:hover{filter:brightness(1.1)}button:focus-visible{outline:3px solid #5eead4}
+input,select,textarea{font:inherit;color:var(--ink);background:#fff;padding:8px 10px;border:1px solid #c5dada;border-radius:10px;max-width:100%}input[type=checkbox],input[type=range]{accent-color:var(--teal)}label{display:inline-block;margin:0 12px 10px 0}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:9px 12px;text-align:left;white-space:nowrap}th{background:#eaf6f5;font-weight:600}tr:hover td{background:#f7fbfb}
+.bar{height:12px;background:linear-gradient(90deg,var(--teal),#5eead4);border-radius:8px;margin:2px 0 12px}svg text{font-size:12px;font-weight:500;fill:var(--ink)}
+@media(max-width:700px){body{display:block}nav{width:100%}nav button{display:inline-block;width:auto}main{padding:14px}}
+header{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:12px 18px;margin-bottom:20px;background:var(--card);border:1px solid var(--line);border-radius:12px}header span{color:var(--mute)}#busy{position:fixed;right:20px;bottom:20px;background:var(--ink);color:#fff;padding:12px 18px;border-radius:10px}#busy[hidden]{display:none}
+</style></head><body>
+<nav><h1>ExplainTree</h1><div id="menu"></div></nav><main id="app"></main><div id="busy" role="status" hidden>Đang xử lý, vui lòng đợi…</div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const table=(h,r)=>`<table><tr>${h.map(x=>`<th>${esc(x)}</th>`).join('')}</tr>${r.map(a=>`<tr>${a.map(x=>`<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</table>`;
+const card=(t,b)=>`<div class="card"><h3>${t}</h3>${b}</div>`;
+const opts=(a,s)=>a.map(x=>`<option ${x==s?'selected':''}>${esc(x)}</option>`).join('');
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const S={rows:[],cols:[],target:'',feats:[],num:{},algo:'C4.5',depth:5,leaf:3,history:[],page:0,name:''};
+
+function load(rows,name,skip=[]){
+ S.rows=rows;S.name=name;S.cols=Object.keys(rows[0]);S.target=S.cols.at(-1);
+ S.feats=S.cols.filter(c=>c!=S.target&&!skip.includes(c));
+ S.num={};S.cols.forEach(c=>{const v=rows.map(r=>r[c]).filter(x=>x!=='');S.num[c]=v.length>0&&v.every(x=>!isNaN(x))});
+ S.tree=S.pruned=S.cv=null;S.history=[];
+}
+function sample(){
+ load(Array.from({length:240},()=>{const inc=8+Math.floor(rnd()*43),debt=Math.floor(rnd()*70),his=rnd()<.65?'Tốt':'Xấu',g=rnd()<.5?'Nam':'Nữ';
+  let ok=his=='Tốt'?(inc>18&&debt<50):(inc>35&&debt<25);if(rnd()<.06)ok=!ok;
+  return{thu_nhap:String(inc),ty_le_no:String(debt),lich_su:his,gioi_tinh:g,duyet:ok?'Có':'Không'}}),'Dữ liệu vay mô phỏng',['gioi_tinh']);
+}
+function parseCSV(t){
+ const out=[];let row=[],v='',q=false;t=t.replace(/^\uFEFF/,'').replace(/\r/g,'')+'\n';
+ for(let i=0;i<t.length;i++){const c=t[i];
+  if(q){if(c=='"'){if(t[i+1]=='"'){v+='"';i++}else q=false}else v+=c}
+  else if(c=='"')q=true;else if(c==','){row.push(v.trim());v=''}
+  else if(c=='\n'){row.push(v.trim());v='';if(row.some(x=>x))out.push(row);row=[]}else v+=c}
+ const h=out.shift();return out.map(r=>Object.fromEntries(h.map((k,i)=>[k,['?','NA'].includes(r[i])?'':r[i]??''])));
+}
+// Thiếu dữ liệu: median / mode tính CHỈ trên tập huấn luyện
+function filler(train){
+ const f={};S.feats.forEach(a=>{const v=train.map(r=>r[a]).filter(x=>x!=='');
+  if(S.num[a]){v.sort((x,y)=>x-y);const m=v.length>>1;f[a]=v.length%2?+v[m]:(+v[m-1]+ +v[m])/2||0}
+  else f[a]=Object.entries(count(v.map(x=>({y:x})),'y')).sort((x,y)=>y[1]-x[1])[0]?.[0]??''});
+ return rows=>rows.map(r=>{const o={...r};S.feats.forEach(a=>{if(o[a]==='')o[a]=f[a];if(S.num[a])o[a]=+o[a]});return o});
+}
+function count(d,k=S.target){const c=Object.create(null);d.forEach(r=>c[r[k]]=(c[r[k]]||0)+1);return c}
+const H=d=>Object.values(count(d)).reduce((s,n)=>s-n/d.length*Math.log2(n/d.length),0);
+function score(d,parts){
+ const w=parts.map(p=>p.length/d.length),ig=H(d)-parts.reduce((s,p,i)=>s+w[i]*H(p),0),si=-w.reduce((s,x)=>s+x*Math.log2(x),0);
+ return{ig,gr:si?ig/si:0};
+}
+function build(d,depth=0,used=[]){
+ const c=count(d),label=Object.keys(c).sort((a,b)=>c[b]-c[a])[0],node={label,n:d.length,c,H:H(d)};
+ if(depth>=S.depth||Object.keys(c).length<2)return node;
+ let best;
+ S.feats.forEach(a=>{
+  if(used.includes(a))return;
+  const trySplit=(parts,keys,t)=>{if(parts.length<2||parts.some(p=>p.length<S.leaf))return;
+   const s=score(d,parts),val=S.algo=='ID3'?s.ig:s.gr;if(!best||val>best.val+1e-12)best={a,t,parts,keys,val,...s}};
+  if(S.num[a]){const v=[...new Set(d.map(r=>r[a]))].sort((x,y)=>x-y);
+   for(let i=1;i<v.length;i++){const t=(v[i-1]+v[i])/2;trySplit([d.filter(r=>r[a]<=t),d.filter(r=>r[a]>t)],['≤','>'],t)}}
+  else{const keys=[...new Set(d.map(r=>r[a]))];trySplit(keys.map(k=>d.filter(r=>r[a]===k)),keys)}
+ });
+ if(!best)return node;
+ const{a,t,ig,gr,keys}=best;
+ return{...node,a,t,ig,gr,keys,kids:best.parts.map(p=>build(p,depth+1,t===undefined?[...used,a]:used))};
+}
+const next=(n,r)=>n.t!==undefined?(r[n.a]<=n.t?0:1):n.keys.indexOf(r[n.a]);
+const cond=(n,i)=>n.t!==undefined?`${n.a} ${n.keys[i]} ${+n.t.toFixed(2)}`:`${n.a} = ${n.keys[i]}`;
+function predict(n,r,path=[]){if(!n.kids)return{y:n.label,path};const i=next(n,r);return i<0?{y:n.label,path:[...path,`${n.a} có giá trị chưa gặp`]}:predict(n.kids[i],r,[...path,cond(n,i)])}
+const acc=(t,d)=>d.length?d.filter(r=>predict(t,r).y===r[S.target]).length/d.length:0;
+const pct=x=>(x*100).toFixed(1)+'%';
+const size=n=>n.kids?n.kids.map(size).reduce((s,k)=>({nodes:s.nodes+k.nodes,leaves:s.leaves+k.leaves,d:Math.max(s.d,k.d+1)}),{nodes:1,leaves:0,d:0}):{nodes:1,leaves:1,d:0};
+// Cắt tỉa giảm lỗi trên tập kiểm định
+function prune(n,v){
+ if(!n.kids)return n;
+ const m={...n,kids:n.kids.map((k,i)=>prune(k,v.filter(r=>next(n,r)==i)))};
+ const leaf={label:n.label,n:n.n,c:n.c,H:n.H};
+ return acc(leaf,v)>=acc(m,v)?leaf:m;
+}
+function shuffled(){seed=42;return S.rows.filter(r=>r[S.target]!=='').map(r=>[rnd(),r]).sort((a,b)=>a[0]-b[0]).map(x=>x[1])}
+function train(){
+ const d=shuffled(),a=Math.floor(d.length*.6),b=Math.floor(d.length*.8),fill=filler(d.slice(0,a));
+ S.fill=fill;S.train=fill(d.slice(0,a));S.val=fill(d.slice(a,b));S.test=fill(d.slice(b));
+ S.tree=build(S.train);S.pruned=prune(S.tree,S.val);S.model=S.tree;S.cv=null;
+ S.history.unshift([S.algo,S.depth,S.leaf,pct(acc(S.tree,S.test))]);
+}
+function crossVal(){
+ const d=shuffled().sort((a,b)=>String(a[S.target]).localeCompare(b[S.target])),k=Math.min(10,d.length),pairs=[];
+ for(let f=0;f<k;f++){const tr=d.filter((_,i)=>i%k!=f),fill=filler(tr),t=build(fill(tr));
+  fill(d.filter((_,i)=>i%k==f)).forEach(r=>pairs.push([r[S.target],predict(t,r).y]))}
+ const L=Object.keys(count(d)),M=L.map(a=>L.map(p=>pairs.filter(x=>x[0]===a&&x[1]===p).length));
+ const m=L.map((_,i)=>{const tp=M[i][i],p=tp/(M.reduce((s,r)=>s+r[i],0)||1),r=tp/(M[i].reduce((s,x)=>s+x,0)||1);return[p,r,p+r?2*p*r/(p+r):0]});
+ S.cv={L,M,acc:L.reduce((s,_,i)=>s+M[i][i],0)/pairs.length,m:[0,1,2].map(j=>m.reduce((s,x)=>s+x[j],0)/L.length)};
+}
+function leaves(n,c={},out=[]){
+ if(!n.kids){out.push({y:n.label,c});return out}
+ const vals=[...new Set(S.train.map(r=>r[n.a]))];
+ n.kids.forEach((k,i)=>{let x;
+  if(n.t!==undefined){const[lo,hi]=c[n.a]||[-Infinity,Infinity];x=i?[Math.max(lo,n.t),hi]:[lo,Math.min(hi,n.t)]}
+  else x=[n.keys[i]];
+  leaves(k,{...c,[n.a]:x},out)});
+ if(n.t===undefined){const other=vals.filter(v=>!n.keys.includes(v));if(other.length)out.push({y:n.label,c:{...c,[n.a]:other}})}
+ return out;
+}
+// Phản thực tế: lá đúng nhãn có ít thuộc tính bị vi phạm nhất
+function counter(r,goal){
+ return leaves(S.model).filter(l=>l.y===goal).map(l=>Object.entries(l.c).filter(([a,x])=>S.num[a]?!(r[a]>x[0]&&r[a]<=x[1]):!x.includes(r[a]))
+  .map(([a,x])=>[a,r[a],S.num[a]?[x[0]>-Infinity?'> '+x[0]:'',x[1]<Infinity?'≤ '+x[1]:''].filter(Boolean).join(' và '):x.join(' hoặc ')])).sort((a,b)=>a.length-b.length)[0];
+}
+function rules(){const out=[];(function walk(n,p){if(n.kids){n.kids.forEach((k,i)=>walk(k,[...p,cond(n,i)]))}else out.push(`NẾU ${p.join(' VÀ ')||'(mọi hồ sơ)'} THÌ ${S.target} = ${n.label}`)})(S.model,[]);return out}
+function drawTree(){
+ let x=0,depth=0,svg='';S.nodes=[];
+ (function place(n,d){depth=Math.max(depth,d);const y=30+d*90;let px;
+  if(n.kids){const p=n.kids.map(k=>place(k,d+1));px=(p[0]+p.at(-1))/2;p.forEach((cx,i)=>svg+=`<path d="M${px} ${y+17}L${cx} ${y+73}" stroke="#9bbbbb"/><text x="${(px+cx)/2}" y="${y+48}" text-anchor="middle">${esc(cond(n,i).slice(n.a.length+1))}</text>`)}
+  else px=70+130*x++;
+  const id=S.nodes.push(n)-1,fill=n.kids?'#dbeafe':Object.keys(count(S.train)).indexOf(n.label)?'#fadadd':'#d5f0dd';
+  svg+=`<g onclick="info(${id})" tabindex="0" style="cursor:pointer"><rect x="${px-55}" y="${y-17}" width="110" height="34" rx="8" fill="${fill}"/><text x="${px}" y="${y+4}" text-anchor="middle">${esc(n.kids?n.a+'?':n.label)}</text></g>`;return px})(S.model,0);
+ S.w=Math.max(x*130+20,150);return`<svg id="svg" width="${S.w}" viewBox="0 0 ${S.w} ${depth*90+60}">${svg}</svg>`;
+}
+function info(i){const n=S.nodes[i];$('info').textContent=`${n.n} mẫu · phân bố ${Object.entries(n.c).map(e=>e.join(': ')).join(', ')} · H = ${n.H.toFixed(3)}`+(n.kids?` · chia theo ${n.a}: IG = ${n.ig.toFixed(3)}, GR = ${n.gr.toFixed(3)}`:` · lá: ${n.label}`)}
+
+const need=f=>()=>S.tree?f():card('Chưa có mô hình','<button onclick="busy(train)">Huấn luyện mô hình</button>');
+const record=()=>`<div class="row">${S.feats.map(a=>`<label>${esc(a)}<br>${S.num[a]?`<input type="number" data-a="${esc(a)}" value="${S.train[0][a]}">`:`<select data-a="${esc(a)}">${opts([...new Set(S.train.map(r=>r[a]))],S.train[0][a])}</select>`}</label>`).join('')}</div>`;
+const read=()=>{const r={};document.querySelectorAll('[data-a]').forEach(e=>r[e.dataset.a]=S.num[e.dataset.a]?(e.value===''?NaN:+e.value):e.value);if(Object.values(r).some(Number.isNaN)){notify('Hãy nhập đủ các ô số.');return}return r};
+const pages=[
+['Tổng quan',()=>{const c=count(S.rows),s=S.tree&&size(S.model);return`<div class="row">${[['Số mẫu',S.rows.length],['Thuộc tính',S.feats.length],['Số lớp',Object.keys(c).filter(Boolean).length],['Thuật toán',S.algo],['Độ chính xác (test)',s?pct(acc(S.model,S.test)):'–'],['Nút / lá / sâu',s?`${s.nodes} / ${s.leaves} / ${s.d}`:'–']].map(([a,b])=>`<div class="card stat">${a}<b>${esc(b)}</b></div>`).join('')}</div>`+
+ card('Phân bố lớp',Object.entries(c).map(([k,n])=>`${esc(k||'(thiếu)')}: ${n}<div class="bar" style="width:${n/S.rows.length*100}%"></div>`).join(''))+card('Mô hình gần đây',table(['Thuật toán','Sâu tối đa','Mẫu/lá','Test'],S.history))}],
+['Dữ liệu',()=>card('Tải CSV',`<input type="file" accept=".csv" onchange="upload(this)"> <p>Đang dùng: ${esc(S.name)}</p>`)+
+ card('Cột mục tiêu và thuộc tính',`<label>Mục tiêu <select onchange="setTarget(this.value)">${opts(S.cols,S.target)}</select></label><br>${S.cols.filter(c=>c!=S.target).map(c=>`<label><input type="checkbox" value="${esc(c)}" ${S.feats.includes(c)?'checked':''} onchange="toggle(this)"> ${esc(c)}</label>`).join('')}`+table(['Cột','Kiểu','Ô thiếu'],S.cols.map(c=>[c,S.num[c]?'Liên tục':'Rời rạc',S.rows.filter(r=>r[c]==='').length])))+
+ card('Xem trước 8 dòng',table(S.cols,S.rows.slice(0,8).map(r=>S.cols.map(c=>r[c]))))],
+['Huấn luyện',()=>card('Cấu hình (train 60% · kiểm định 20% · test 20%)',`<div class="row"><label>Thuật toán<br><select id="al">${opts(['ID3','C4.5'],S.algo)}</select></label><label>Độ sâu tối đa<br><input id="dp" type="number" min="1" max="15" value="${S.depth}"></label><label>Mẫu tối thiểu ở lá<br><input id="lf" type="number" min="1" value="${S.leaf}"></label><button onclick="S.algo=$('al').value;S.depth=+$('dp').value||1;S.leaf=+$('lf').value||1;busy(train)">Huấn luyện mô hình</button></div>`)+
+ (S.tree?card('Thuộc tính được chọn ở gốc',S.tree.kids?`<b>${esc(S.tree.a)}</b>: IG = ${S.tree.ig.toFixed(3)}, GR = ${S.tree.gr.toFixed(3)}. Bấm vào nút ở trang Cây quyết định để xem các bước sau.`:'Cây chỉ có một lá.'):'')],
+['Cây quyết định',need(()=>card(S.model==S.tree?'Cây đầy đủ':'Cây đã cắt tỉa',`<label>Thu phóng <input type="range" min="40" max="160" value="100" oninput="$('svg').setAttribute('width',S.w*this.value/100)"></label><p id="info">Bấm vào một nút để xem thống kê.</p><div style="overflow:auto;max-height:65vh">${drawTree()}</div>`))],
+['Cắt tỉa',need(()=>card('Cắt tỉa giảm lỗi',table(['Cây','Số nút','Số lá','Kiểm định','Test'],[['Trước',S.tree],['Sau',S.pruned]].map(([n,t])=>[n,size(t).nodes,size(t).leaves,pct(acc(t,S.val)),pct(acc(t,S.test))]))+`<p><button onclick="S.model=S.tree;render()">Dùng cây đầy đủ</button> <button onclick="S.model=S.pruned;render()">Dùng cây đã tỉa</button></p>Đang dùng: ${S.model==S.tree?'cây đầy đủ':'cây đã tỉa'}.`))],
+['Dự đoán & giải thích',need(()=>card('Hồ sơ mới',record()+'<button onclick="doPredict()">Dự đoán</button><div id="out"></div>')+card('Tập quy tắc',`<ol>${rules().map(r=>`<li>${esc(r)}</li>`).join('')}</ol><button onclick="save()">Hiện quy tắc để sao chép</button><textarea id="rt" rows="8" style="width:100%" hidden></textarea>`))],
+['Phản thực tế',need(()=>card('Hồ sơ hiện tại',record()+`<label>Kết quả mong muốn <select id="goal">${opts(Object.keys(count(S.train)))}</select></label><button onclick="doCounter()">Tìm thay đổi ít nhất</button><div id="out"></div>`))],
+['Đánh giá',need(()=>{const v=S.cv;return card('Kiểm chứng chéo 10 lần (cây chưa tỉa)',`<button onclick="busy(crossVal)">Chạy đánh giá</button>`+(v?table(['Accuracy','Precision (macro)','Recall (macro)','F1 (macro)'],[[v.acc,...v.m].map(pct)])+'<h4>Biểu đồ chỉ số</h4>'+['Accuracy','Precision','Recall','F1'].map((n,i)=>{const x=[v.acc,...v.m][i];return`${n}: ${pct(x)}<div class="bar" style="width:${x*100}%"></div>`}).join('')+'<h4>Ma trận nhầm lẫn (hàng: thực tế)</h4>'+table(['',...v.L],v.M.map((r,i)=>[v.L[i],...r])):''))+
+ card('So sánh với scikit-learn','Chưa có số liệu: cần backend Python chạy DecisionTreeClassifier trên cùng các fold.')+card('Giới hạn','Mô hình học lại thiên lệch có trong dữ liệu. Kết quả chỉ hỗ trợ, không thay thế quyết định của chuyên gia. Phản thực tế có thể đề xuất thay đổi không khả thi (tuổi, giới tính).')})],
+['Công bằng',need(()=>{const g=S.cols.filter(c=>c!=S.target&&!S.num[c]);if(!g.length)return card('Công bằng','Không có cột rời rạc để chia nhóm.');S.group=g.includes(S.group)?S.group:g.includes('gioi_tinh')?'gioi_tinh':g[0];const L=Object.keys(count(S.train));S.pos=L.includes(S.pos)?S.pos:L.includes('Có')?'Có':L[0];
+ return card('Tỷ lệ dự đoán dương theo nhóm (tập test)',`<label>Nhóm <select onchange="S.group=this.value;render()">${opts(g,S.group)}</select></label><label>Lớp dương <select onchange="S.pos=this.value;render()">${opts(L,S.pos)}</select></label>`+table(['Nhóm','Số mẫu','Tỷ lệ dương'],[...new Set(S.test.map(r=>r[S.group]))].map(k=>{const d=S.test.filter(r=>r[S.group]===k);return[k,d.length,pct(d.filter(r=>predict(S.model,r).y===S.pos).length/d.length)]})))})]
+];
+function doPredict(){const r=read();if(!r)return;const p=predict(S.model,r);$('out').innerHTML=`<h3>${esc(S.target)} = ${esc(p.y)}</h3><ol>${p.path.map(x=>`<li>${esc(x)}</li>`).join('')}</ol><p><b>NẾU</b> ${esc(p.path.join(' VÀ ')||'(mọi hồ sơ)')} <b>THÌ</b> ${esc(S.target)} = ${esc(p.y)}</p>`}
+function doCounter(){const r=read();if(!r)return;const now=predict(S.model,r).y,g=$('goal').value,c=now===g?[]:counter(r,g);$('out').innerHTML=`<p>Dự đoán hiện tại: <b>${esc(now)}</b></p>`+(!c?'Không có đường đi nào tới kết quả này.':c.length?`<p>Cần thay đổi ${c.length} thuộc tính:</p>`+table(['Thuộc tính','Hiện tại','Đổi thành'],c):'Hồ sơ đã đạt kết quả mong muốn.')}
+function notify(m){$('app').insertAdjacentHTML('afterbegin',`<div class="card" role="alert" style="color:var(--no)">${esc(m)}</div>`);scrollTo(0,0)}
+function busy(f){$('busy').hidden=false;setTimeout(()=>{try{f();render()}catch(e){notify('Xử lý không thành công: '+e.message)}finally{$('busy').hidden=true}},50)}
+function save(){const t=$('rt');t.hidden=false;t.value=rules().join('\n');t.select()}
+async function upload(e){try{const rows=parseCSV(await e.files[0].text());if(!rows.length||Object.keys(rows[0]).length<2)throw 0;load(rows,e.files[0].name);render()}catch{notify('Không đọc được tệp. CSV cần dòng tiêu đề, ít nhất 2 cột và 1 dòng dữ liệu (phân cách bằng dấu phẩy).')}}
+function reset(){S.tree=S.pruned=S.cv=null;S.history=[];render()}
+function setTarget(t){S.target=t;S.feats=S.cols.filter(c=>c!=t);reset()}
+function toggle(e){S.feats=e.checked?[...S.feats,e.value]:S.feats.filter(x=>x!=e.value);reset()}
+function render(){$('menu').innerHTML=pages.map(([n],i)=>`<button class="${i==S.page?'on':''}" onclick="S.page=${i};render()">${n}</button>`).join('');$('app').innerHTML=`<header><b>Hệ hỗ trợ quyết định có giải thích</b><span>${esc(S.name)} · ${S.algo} · ${S.tree?'Đã huấn luyện':'Chưa huấn luyện'}</span></header><h2>${pages[S.page][0]}</h2>`+pages[S.page][1]()}
+sample();train();render();
+</script></body></html>
